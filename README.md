@@ -9,8 +9,7 @@ The agent performs **multi-step reasoning with tools** and saves the final resea
 
 ## Demo
 
-
-<video src="research_agent_demo.mp4" controls width="800"></video>
+![Research Agent Demo](research_agent_demo.gif)
 
 If the video does not render in your viewer, download `research_agent_demo.mp4`.
 
