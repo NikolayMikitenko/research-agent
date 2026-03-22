@@ -2,7 +2,7 @@ from langchain.agents import create_agent
 from config import SYSTEM_PROMPT, Settings
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
-from tools import read_url, web_search, write_report
+from tools import read_url, web_search, write_report, knowledge_search
 
 settings = Settings()
 
@@ -13,7 +13,7 @@ llm = ChatOpenAI(
         api_key=settings.openai_api_key
     )
 
-tools = [read_url, web_search, write_report]
+tools = [read_url, web_search, write_report, knowledge_search]
 
 memory = MemorySaver()
 

@@ -5,3 +5,7 @@ __pycache__/
 .idea/
 chat-example
 .vscode/
+tmp/
+data/
+.qdrant/
+test.py

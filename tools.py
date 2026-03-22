@@ -3,6 +3,8 @@ from ddgs import DDGS
 import trafilatura
 from config import Settings
 from pathlib import Path
+from retriever import HybridRetriever
+# get_retriever
 
 settings = Settings()
 
@@ -79,4 +81,22 @@ def write_report(filename: str, content: str) -> str:
         output_path.write_text(content, encoding="utf-8")
         return str(output_path.resolve())
     except Exception as e:
-         return f"write_report failed for file '{filename}' in folder '{settings.output_dir}': {e}"    
+         return f"write_report failed for file '{filename}' in folder '{settings.output_dir}': {e}"
+
+@tool
+def knowledge_search(query: str) -> str:
+    """Search the local knowledge base."""
+    try:
+        retriever = HybridRetriever()
+        results = retriever.search(query)
+
+        if not results:
+                return "No relevant documents found in the local knowledge base."
+        
+        print(retriever.info_output(results))
+
+        return retriever.format_output(results)
+
+    except Exception as e:
+        print(f"ERROR: Local knowledge search exceprion^ {e}")
+        return f"Local knowledge_search error: {e}"
