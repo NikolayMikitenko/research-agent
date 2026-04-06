@@ -9,3 +9,7 @@ tmp/
 data/
 .qdrant/
 test.py
+ingest2.py
+ingest3.py
+retriever2.py
+retriever3.py

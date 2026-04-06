@@ -4,7 +4,6 @@ import trafilatura
 from config import Settings
 from pathlib import Path
 from retriever import HybridRetriever
-# get_retriever
 
 settings = Settings()
 
@@ -98,5 +97,5 @@ def knowledge_search(query: str) -> str:
         return retriever.format_output(results)
 
     except Exception as e:
-        print(f"ERROR: Local knowledge search exceprion^ {e}")
+        print(f"ERROR: Local knowledge search exceprion: {e}")
         return f"Local knowledge_search error: {e}"

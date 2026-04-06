@@ -12,6 +12,11 @@ The agent performs **multi-step reasoning with tools** and saves the final resea
 
 ---
 
+## Ingest Demo
+![Ingest Agent Demo](ingest.png)
+
+---
+
 ## Demo
 
 ![Research Agent Demo](research_agent_demo.gif)
@@ -41,6 +46,23 @@ Before running the agent, ingest documents from data/ into the local vector data
 
 ```bash
 uv run python ingest.py
+```
+
+```
+[INFO] Loading documents from: /Users/user/FUIB/projects/research-agent/data
+[INFO] Loaded 3 documents
+Generating embeddings:   0%|                                                          | 0/375 [00:00<?, ?it/s]2026-04-06 22:05:08,028 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings:  17%|████████▎                                        | 64/375 [00:04<00:23, 12.97it/s]2026-04-06 22:05:10,076 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings:  34%|████████████████▍                               | 128/375 [00:06<00:12, 20.50it/s]2026-04-06 22:05:11,917 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings:  51%|████████████████████████▌                       | 192/375 [00:08<00:07, 25.27it/s]2026-04-06 22:05:13,658 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings:  68%|████████████████████████████████▊               | 256/375 [00:10<00:04, 28.83it/s]2026-04-06 22:05:15,875 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings:  85%|████████████████████████████████████████▉       | 320/375 [00:12<00:01, 27.95it/s]2026-04-06 22:05:18,166 - INFO - HTTP Request: POST https://coeai.services.ai.azure.com/openai/v1/embeddings "HTTP/1.1 200 OK"
+Generating embeddings: 100%|████████████████████████████████████████████████| 375/375 [00:15<00:00, 24.95it/s]
+/Users/user/FUIB/projects/research-agent/.venv/lib/python3.13/site-packages/llama_index/vector_stores/qdrant/base.py:852: UserWarning: Payload indexes have no effect in the local Qdrant. Please use server Qdrant if you need payload indexes.
+  self._client.create_payload_index(
+[OK] Indexed 375 nodes
+[OK] Qdrant path: /Users/user/FUIB/projects/research-agent/.qdrant
+[OK] Collection: knowledge
 ```
 
 This command:

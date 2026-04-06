@@ -1,207 +1,137 @@
-# Модуль, що реалізує пошук по базі знань:
-
-# Semantic search — пошук за cosine similarity у векторній БД
-# BM25 search — лексичний пошук за ключовими словами
-# Ensemble — об'єднання результатів semantic + BM25 (наприклад, через EnsembleRetriever або вручну)
-# Reranking — cross-encoder reranker (наприклад, BAAI/bge-reranker-base) для фільтрації шуму
-
-from qdrant_client import QdrantClient
-from config import Settings
-from openai import OpenAI
-from pathlib import Path
-from typing import Any
-from rank_bm25 import BM25Okapi
-import json
-import cohere
-import requests
-
-
 """
 Hybrid retrieval module.
 
 Combines semantic search (vector DB) + BM25 (lexical) + cross-encoder reranking.
 """
-import re
 
-def tokenize(text: str) -> list[str]:
-    return re.findall(r"\w+", text.lower())
+from config import Settings
+from llama_index.embeddings.openai_like import OpenAILikeEmbedding
+from qdrant_client import QdrantClient
+from llama_index.vector_stores.qdrant import QdrantVectorStore
+from qdrant_client.models import Distance
+from llama_index.core import VectorStoreIndex
+from llama_index.core.vector_stores.types import VectorStoreQueryMode
+from llama_index.postprocessor.cohere_rerank import CohereRerank
+from llama_index.core.schema import QueryBundle
+from typing import Any
 
 class HybridRetriever:
-    def __init__(self) -> None:
+    def __init__(self):
         self.settings = Settings()
-        # self.embed_index_path = Path(self.settings.qdrant_path) / self.settings.chunk_file_name
-        self.embed_client = OpenAI(
-            base_url=self.settings.azure_embed_endpoint,
-            api_key=self.settings.azure_api_key.get_secret_value()
-            )
-        self.qdrant = QdrantClient(path=self.settings.qdrant_path)
-        # self.reranker = CrossEncoder(RERANKER_MODEL)
-        self.reranker = cohere.ClientV2(
-            base_url=self.settings.azure_rerank_endpoint,
-            api_key=self.settings.azure_api_key.get_secret_value()
+
+        self.embed_model = OpenAILikeEmbedding(
+            model_name=self.settings.azure_embed_model,
+            api_base=self.settings.azure_embed_endpoint,
+            api_key=self.settings.azure_api_key.get_secret_value(),
+            embed_batch_size=self.settings.embed_batch_size,
         )
-        # base_url="https://coeai.services.ai.azure.com/providers/cohere/",
 
-        self.chunks_path = Path(self.settings.qdrant_path) / self.settings.chunk_file_name
+        self.qdrant = QdrantClient(path=str(self.settings.qdrant_path))
 
-        with self.chunks_path.open("r", encoding="utf-8") as f:
-            self.chunks = json.load(f)
-
-        self.bm25 = BM25Okapi([tokenize(item["text"]) for item in self.chunks])
-        self.chunk_ids = [int(item["id"]) for item in self.chunks]
-        self.chunk_by_id = {int(item["id"]): item for item in self.chunks}
-
-    def embed_query(self, query: str) -> list[float]:
-        response = self.embed_client.embeddings.create(
-            model=self.settings.azure_embed_model,
-            input=[query],
-        )
-        return response.data[0].embedding
-
-    def semantic_search(self, query: str, top_k: int) -> list[dict[str, Any]]:
-        query_vector = self.embed_query(query)
-        hits = self.qdrant.query_points(
+        self.vector_store = QdrantVectorStore(
+            client=self.qdrant,
             collection_name=self.settings.collection_name,
-            query=query_vector,
-            limit=top_k,
-            with_payload=True,
+            enable_hybrid=True,
+            fastembed_sparse_model="Qdrant/bm25",
+            batch_size=self.settings.embed_batch_size,
+            distance=Distance.COSINE
         )
 
-        results: list[dict[str, Any]] = []
-        for rank, point in enumerate(hits.points, start=1):
-            payload = point.payload or {}
-            results.append(
-                {
-                    "id": int(point.id),
-                    "source_id": payload.get("source_id"),
-                    "source": payload.get("source"),
-                    "page": payload.get("page"),
-                    "chunk_index": payload.get("chunk_index"),
-                    "text": payload.get("text"),
-                    "semantic_score": float(point.score),
-                    "semantic_rank": rank,
-                }
-            )
-        return results
+        self.index = VectorStoreIndex.from_vector_store(
+            vector_store=self.vector_store,
+            embed_model=self.embed_model,
+        )
 
-    def bm25_search(self, query: str, top_k: int) -> list[dict[str, Any]]:
-        tokenized_query = tokenize(query)
-        scores = self.bm25.get_scores(tokenized_query)
+        self.retriever = self.index.as_retriever(
+            vector_store_query_mode=VectorStoreQueryMode.HYBRID,
+            similarity_top_k=self.settings.retrieval_top_k,
+            sparse_top_k=self.settings.retrieval_top_k,
+        )
 
-        ranked = sorted(
-            zip(self.chunk_ids, scores, strict=True),
-            key=lambda x: x[1],
-            reverse=True,
-        )[:top_k]
-
-        results: list[dict[str, Any]] = []
-        for rank, (chunk_id, score) in enumerate(ranked, start=1):
-            item = self.chunk_by_id[int(chunk_id)]
-            results.append(
-                {
-                    "id": int(chunk_id),
-                    "text": item["text"],
-                    "source": item["source"],
-                    "page": item.get("page"),
-                    "chunk_index": item.get("chunk_index"),
-                    "bm25_score": float(score),
-                    "bm25_rank": rank,
-                }
-            )
-        return results
-    
-    def fuse_results(self, semantic_results: list[dict[str, Any]], bm25_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        fused: list[dict[str, Any]] = []
-
-        for item in semantic_results:
-            # enriched = dict(item)
-            item["bm25_score"]=None
-            item["bm25_rank"]=None
-            fused.append(item)
-
-        for item in bm25_results:
-            index = next((i for i, f_item in enumerate(fused) if f_item.get("id") == item['id']), None)
-            if index is not None:
-                fused[index]["bm25_score"] = item["bm25_score"]
-                fused[index]["bm25_rank"] = item["bm25_rank"]
-            else:
-                # enriched = dict(item)
-                item["semantic_score"]=None
-                item["semantic_rank"]=None
-                fused.append(item)
-
-        return fused
-
-    def rerank(self, query: str, candidates: list[dict[str, Any]], top_n: int) -> list[dict[str, Any]]:
-        if not candidates:
-            return []
-
-        documents = [item["text"] for item in candidates]
-
-        rerank_scores = self.reranker.rerank(
+        self.reranker = CohereRerank(
+            top_n=self.settings.rerank_top_n,
             model=self.settings.azure_rerank_model,
-            query=query,
-            documents=documents,
-            top_n=top_n,
+            api_key=self.settings.azure_api_key.get_secret_value(),
+            base_url=self.settings.azure_rerank_endpoint,
         )
 
-        items = [item.index for item in rerank_scores.results]
-        scores = [item.relevance_score for item in rerank_scores.results]
-        candidates = [candidates[i] for i in items]
+    def retrieve_nodes(self, query: str):
+        return self.retriever.retrieve(query)
 
-        reranked: list[dict[str, Any]] = []
-        for item, score in zip(candidates, scores, strict=True):
-            enriched = dict(item)
-            enriched["rerank_score"] = score
-            reranked.append(enriched)
-
-        reranked.sort(key=lambda x: x["rerank_score"], reverse=True)
-        return reranked      
+    def rerank_nodes(self, query: str, nodes):
+        if not nodes:
+            return []
+        return self.reranker.postprocess_nodes(
+            nodes,
+            query_bundle=QueryBundle(query_str=query),
+        )
 
     def search(self, query: str) -> list[dict[str, Any]]:
-        top_k = self.settings.retrieval_top_k
-        top_n = self.settings.rerank_top_n
-        semantic = self.semantic_search(query, top_k=top_k)
-        bm25 = self.bm25_search(query, top_k=top_k)
-        fused = self.fuse_results(semantic, bm25)
-        return self.rerank(query, fused, top_n=top_n)
-        # return self.rerank(query, fused, top_k=top_n)
+        nodes = self.retrieve_nodes(query)
+        reranked_nodes = self.rerank_nodes(query, nodes)
+
+        results: list[dict[str, Any]] = []
+        for nws in reranked_nodes:
+            node = nws.node
+            metadata = node.metadata or {}
+
+            results.append(
+                {
+                    "text": node.get_content(metadata_mode="none"),
+                    "source": metadata.get("source")
+                    or metadata.get("file_name")
+                    or "unknown",
+                    "page": metadata.get("page_label")
+                    or metadata.get("page")
+                    or None,
+                    "chunk_index": metadata.get("chunk_index"),
+                    "score": float(nws.score) if nws.score is not None else None,
+                }
+            )
+
+        return results
 
     def format_output(self, results: list[dict[str, Any]]) -> str:
+        if not results:
+            return "No relevant documents found in the local knowledge base."
 
-        lines = [f"[{len(results)} documents found:]"]
+        lines = [f"[{len(results)} documents found]"]
 
         for item in results:
-            source = item.get("source")
+            source = item.get("source", "unknown")
             page = item.get("page")
-            page_part = item.get("chunk_index")
-            rerank_score = item.get("rerank_score")
-            lines.append(f"- [SOURCE: {source} PAGE: {page} PAGE PART: {page_part} SCORE: {rerank_score:.4f}]")
-            
-            snippet = item.get("text")
-            lines.append(f"\t{snippet}")
+            chunk_index = item.get("chunk_index")
+            score = item.get("score")
+
+            page_part = f", page {page}" if page else ""
+            chunk_part = f", part {chunk_index}" if chunk_index else ""
+            score_part = f", score={score:.4f}" if score is not None else ""
+
+            snippet = (item.get("text") or "")
+
+            lines.append(
+                f"- [SOURCE: {source} PAGE: {page_part} PAGE PART: {chunk_part} SCORE: {score_part}] {snippet}"
+            )
 
         return "\n".join(lines)
-    
+
     def info_output(self, results: list[dict[str, Any]]) -> str:
 
-        lines = [f"Founed {len(results)}  chunks in local knowledge database"]
+        lines = [f"Found {len(results)} chunks in local knowledge database"]
 
         for item in results:
-            source = item.get("source")
+            source = item.get("source", "unknown")
             page = item.get("page")
-            page_part = item.get("chunk_index")
-            rerank_score = item.get("rerank_score")
-            lines.append(f"- [SOURCE: {source} PAGE: {page} PAGE PART: {page_part} SCORE: {rerank_score:.4f}]")            
+            chunk_index = item.get("chunk_index")
+            score = item.get("score")
+
+            page_part = f" PAGE: {page}" if page else ""
+            chunk_part = f" PART: {chunk_index}" if chunk_index else ""
+            score_part = f" SCORE: {score:.4f}" if score is not None else ""
+
+            lines.append(f"- [SOURCE: {source}{page_part}{chunk_part}{score_part}]")
 
         return "\n".join(lines)
-        
-# def get_retriever():
-#     return HybridRetriever()
 
-# def main() -> None:
-#     r = get_retriever()
-#     print(r.search("документи для відстрочки"))
-
-# if __name__ == "__main__":
-#     main()
+def get_retriever() -> HybridRetriever:
+    return HybridRetriever()
